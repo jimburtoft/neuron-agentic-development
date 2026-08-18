@@ -10,7 +10,7 @@ Neuron Compiler error codes (NCC_* prefix) indicate issues during NEFF generatio
 - Category: 4-letter code indicating error type
 - Number: 3-digit identifier within category
 
-**Total Error Codes**: 28 documented codes across 10 categories
+**Total Error Codes**: 34 documented codes across 13 categories
 
 ## Error Categories
 
@@ -137,6 +137,39 @@ Data type support and shape parsing issues.
 | Error Code | Error Message | Quick Fix |
 |------------|---------------|-----------|
 | NCC_EXTP004 | Instruction count exceeds limit | Apply model parallelism |
+
+### NCC_IIGCA - Internal IGCA (allocator/AP) Errors
+
+Internal compiler errors from the allocator/access-pattern subsystem. The error message tells you to open a support ticket, but at least one code has a known root cause and workaround.
+
+**Detailed reference**: `ncc-internal-errors.md`
+
+| Error Code | Error Message | Quick Fix |
+|------------|---------------|-----------|
+| NCC_IIGCA117 | Conflicting AP-level partition constraints detected within a constraint group | Split partition-dim slices of one SBUF into two separate SBUF allocations before nc_transpose. See `ncc-internal-errors.md`. |
+| NCC_IIGCA118 | Allocator overflow (multi-head inline expansion) | Loop heads INSIDE the kernel with `nl.static_range(H)` instead of calling the kernel H times from Python. Hoist scratch buffers outside the loop. |
+
+### NCC_IBIR - Backend IR Verification Errors
+
+Constraints enforced at the backend IR generation stage.
+
+**Detailed reference**: `ncc-internal-errors.md`
+
+| Error Code | Error Message | Quick Fix |
+|------------|---------------|-----------|
+| NCC_IBIR031 | `nc_transpose` requires identical input and output dtypes (CoreV3+) | Upcast bf16 to fp32 (or match dst dtype to input dtype) before nc_transpose. CoreV2 silently upcast, CoreV3+ rejects. |
+| NCC_IBIR151 | PSUM partition on transpose matrix multiplication outputs must be 0 | `nc_transpose` destination in PSUM must start at partition 0. Cannot use `psum[Q_CHUNK:2*Q_CHUNK, :]` slices as `nc_transpose` dst. Use two separate PSUM buffers or free-dim slicing instead. |
+| NCC_IBIR228 | State buffer allocation error | Fixed in SDK 2.27.0+. Upgrade if you hit this on older SDK. |
+
+### NCC_IGCA - IGCA Compiler Errors
+
+Compiler validation errors from the IGCA (Instruction Generation / Code Allocator) subsystem.
+
+**Detailed reference**: `ncc-internal-errors.md`
+
+| Error Code | Error Message | Quick Fix |
+|------------|---------------|-----------|
+| NCC_IGCA078 | `tile_position=(64, 0)` explicit form rejected for row tiling | Use the implicit row-tiling pattern instead: single shared 128-partition PSUM tile, disjoint dst slices, no `tile_position`/`tile_size` kwargs. Ticket filed with AWS. |
 
 ## Hardware Compatibility
 

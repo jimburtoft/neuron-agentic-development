@@ -232,6 +232,7 @@ See `references/compiler-artifacts.md` for:
 |--------------|----------|-----------|
 | `NCC_EVRF*` | Verification error | See `references/ncc-verification-errors.md` |
 | `NCC_EOOM*` | Out of memory | See `references/ncc-memory-resource-errors.md` |
+| `NCC_IIGCA*`, `NCC_IBIR*`, `NCC_IGCA*` | Internal compiler error (some have known workarounds) | See `references/ncc-internal-errors.md` |
 | `NCC_E*` (other) | Type/operation error | See `references/ncc-type-operation-errors.md` |
 
 ### Quick Reference
@@ -248,6 +249,12 @@ See `references/compiler-error-codes.md` for the complete index of all 28 NCC_* 
 | `NCC_EVRF005` | Unsupported FP8 type | Convert to float16/bfloat16 or use gen3+ hardware |
 | `NCC_EARG001` | LNC configuration | Use supported LNC count for target hardware |
 | `NCC_EVRF024` | Output tensor > 4GB | Reduce tensor size or use tensor parallelism |
+| `NCC_IIGCA117` | 2 `nc_transpose` reading partition-dim slices of same SBUF | Split into 2 separate SBUF allocations before `nc_transpose`. See `references/ncc-internal-errors.md`. |
+| `NCC_IIGCA118` | Multi-head allocator overflow | Loop heads INSIDE the kernel with `nl.static_range(H)`, hoist scratch buffers |
+| `NCC_IBIR031` | `nc_transpose` dtype mismatch on CoreV3+ | Upcast bf16 to fp32 (or match dtypes) before transpose |
+| `NCC_IBIR151` | PSUM transpose dst must start at partition 0 | Use two separate PSUM buffers, not partition-sliced dst |
+| `NCC_IGCA078` | Explicit `tile_position=(64, 0)` rejected | Use implicit row tiling: no tile_position kwargs, disjoint dst partition slices in shared PSUM |
+| `Vector Engine limitation: src0 and src1 both PSUM` | Vector op with 2 PSUM inputs | Copy one operand PSUM→SBUF first, then do the op with one PSUM + one SBUF input |
 
 ## Profiling (Optional)
 
