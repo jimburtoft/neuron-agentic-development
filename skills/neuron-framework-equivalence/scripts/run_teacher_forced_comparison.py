@@ -172,6 +172,25 @@ def main():
             if os.path.isdir(compile_cache) and not os.environ.get("VLLM_CACHE_ROOT"):
                 os.environ["NEURON_COMPILE_CACHE_URL"] = compile_cache
 
+            if args.trust_remote_code:
+                # accuracy_debugger (vllm_neuron/accuracy/.../utils/api_utils.py)
+                # calls AutoConfig.from_pretrained(model_checkpoint) without
+                # trust_remote_code, so a custom-architecture model hits an
+                # interactive prompt and dies with EOFError under a batch runner.
+                # The TRUST_REMOTE_CODE env var is not honoured by transformers 5,
+                # so default the kwarg itself -- this covers every call site inside
+                # the installed wheel without patching it.
+                import transformers
+                from transformers.models.auto import configuration_auto as _ca
+                for _cls in (_ca.AutoConfig, transformers.AutoTokenizer):
+                    _orig = _cls.from_pretrained.__func__
+                    def _wrapped(cls, *a, _o=_orig, **kw):
+                        kw.setdefault("trust_remote_code", True)
+                        return _o(cls, *a, **kw)
+                    _cls.from_pretrained = classmethod(_wrapped)
+                print("  [vllm_neuron] defaulted trust_remote_code=True for "
+                      "AutoConfig/AutoTokenizer")
+
             from vllm_neuron.accuracy.accuracy_debugger import run_prompt_analysis
             from vllm_neuron.accuracy.accuracy_debugger.prompt_plugins.logit_val import LogitValPlugin
 
