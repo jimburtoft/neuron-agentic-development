@@ -112,6 +112,14 @@ def main():
     parser.add_argument("--target-config-class", default=None, help="Config class name for adapter")
     parser.add_argument("--target-inner-class", default=None, help="Model class name for adapter")
     parser.add_argument("--tp-size", type=int, default=8, help="TP size for device inference")
+    parser.add_argument("--trust-remote-code", action="store_true",
+                        help="Models with custom architecture code.")
+    parser.add_argument("--enable-expert-parallel", action="store_true",
+                        help="MoE models: enable expert parallelism.")
+    parser.add_argument("--ep-degree", type=int, default=None,
+                        help="MoE models: ep_degree (into neuron_config).")
+    parser.add_argument("--max-model-len", type=int, default=256,
+                        help="Override the hardcoded 256 for long-context models.")
     args = parser.parse_args()
 
     sys.path.insert(0, os.path.dirname(__file__))
@@ -155,29 +163,41 @@ def main():
             os.environ.pop("NXD_CPU_MODE", None)
 
             # Point neuron compile cache to the pre-compiled artifacts
+            # NOTE: NEURON_COMPILE_CACHE_URL is the PyTorch-Native knob and is a
+            # no-op for vllm-neuron, which uses VLLM_CACHE_ROOT /
+            # NEURON_LIBTORCH_REMOTE_CACHE. Only set it if the caller has not
+            # already configured the vllm-neuron cache, so we do not look like we
+            # are reusing artifacts that are in fact being recompiled.
             compile_cache = os.path.join(args.compiled_model_path, "neuron", "compile_cache")
-            if os.path.isdir(compile_cache):
+            if os.path.isdir(compile_cache) and not os.environ.get("VLLM_CACHE_ROOT"):
                 os.environ["NEURON_COMPILE_CACHE_URL"] = compile_cache
 
             from vllm_neuron.accuracy.accuracy_debugger import run_prompt_analysis
             from vllm_neuron.accuracy.accuracy_debugger.prompt_plugins.logit_val import LogitValPlugin
 
             tp_size = args.tp_size
-            max_model_len = 256
+            max_model_len = args.max_model_len
 
+            neuron_cfg = {
+                "on_device_sampling_config": {"all_greedy": True},
+                "num_batched_tokens_buckets": [max_model_len],
+                "num_seqs_buckets": [1],
+            }
+            # MoE models need expert parallelism to load at all (e.g. a 128-expert
+            # model at TP=32). Without this the engine dies during init.
+            if args.ep_degree:
+                neuron_cfg["ep_degree"] = args.ep_degree
             server_config = {
                 "model": args.model_path,
                 "tp_degree": tp_size,
                 "max_model_len": max_model_len,
                 "batch_size": 1,
-                "additional_config": {
-                    "neuron_config": {
-                        "on_device_sampling_config": {"all_greedy": True},
-                        "num_batched_tokens_buckets": [max_model_len],
-                        "num_seqs_buckets": [1],
-                    }
-                },
+                "additional_config": {"neuron_config": neuron_cfg},
             }
+            if args.trust_remote_code:
+                server_config["trust_remote_code"] = True
+            if args.enable_expert_parallel:
+                server_config["enable_expert_parallel"] = True
 
             # Equiv framework pass criteria: R-ratio < 1.2 (≈20% relative error).
             # Default accuracy_debugger tol_map is designed for production validation
