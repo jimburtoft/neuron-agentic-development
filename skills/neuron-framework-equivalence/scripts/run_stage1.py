@@ -86,6 +86,11 @@ def main():
                         help="MoE models: enable expert parallelism.")
     parser.add_argument("--ep-degree", type=int, default=None,
                         help="MoE models: ep_degree (passed via additional_config).")
+    parser.add_argument("--no-prefix-caching", action="store_true",
+                        help="Disable APC. On vLLM-Neuron 0.24 APC requires segmented "
+                             "prefill, which cannot auto-enable when "
+                             "max_num_batched_tokens == max_model_len -- workers then "
+                             "die during init. Set this for short-context equivalence runs.")
     parser.add_argument("--pass-threshold", type=float, default=0.30,
                         help="Minimum token match rate to pass (fallback path only)")
     args = parser.parse_args()
@@ -135,6 +140,7 @@ def main():
             enable_expert_parallel=args.enable_expert_parallel or None,
             additional_config=({"ep_degree": args.ep_degree}
                                if args.ep_degree else None),
+            enable_prefix_caching=(False if args.no_prefix_caching else None),
         )
     except Exception as e:
         print(f"\n  Device inference FAILED: {e}")
