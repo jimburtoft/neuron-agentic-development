@@ -24,6 +24,46 @@ import torch
 
 
 
+def _run_token_matching_precomputed(args, prompts, device_results, golden):
+    """Compare device tokens against a PRE-COMPUTED golden (JSON).
+
+    Use when the reference and the serving stack cannot share one process --
+    e.g. a model whose remote code targets transformers 4.x while the serving
+    stack pins 5.x. Generate the golden once in its own venv:
+
+        {"num_tokens": 16,
+         "prompts": [...],
+         "golden": [[tok, ...], ...]}   # new tokens only, greedy, per prompt
+    """
+    gp, gt = golden.get("prompts"), golden["golden"]
+    if gp is not None and list(gp) != list(prompts):
+        print("  WARNING: golden prompts differ from the ones used on device;")
+        print("           comparing positionally.")
+    matching = total = 0
+    per_prompt = []
+    for i, prompt in enumerate(prompts):
+        if i >= len(gt):
+            break
+        hf_tokens = gt[i]
+        dev = device_results[i]["tokens"]
+        device_tokens = dev[-args.num_tokens:] if len(dev) > args.num_tokens else dev
+        n = min(len(hf_tokens), len(device_tokens))
+        matches = sum(1 for a, b in zip(hf_tokens[:n], device_tokens[:n]) if a == b)
+        rate = matches / n if n > 0 else 0
+        matching += matches
+        total += n
+        per_prompt.append({"prompt": prompt[:55], "match_rate": rate,
+                           "matched": matches, "compared": n})
+        print(f"  {prompt[:55]:<55s} {rate:>5.0%}  ({matches}/{n})")
+    overall = matching / total if total > 0 else 0
+    passed = overall > args.pass_threshold
+    print(f"\n  Overall: {overall:.2%} ({matching}/{total} tokens)")
+    return {"token_matching": {"match_rate": overall,
+                               "per_prompt_results": per_prompt,
+                               "golden_source": args.golden_tokens},
+            "passed": passed}
+
+
 def _run_token_matching(args, prompts, device_results):
     """Fallback path for non-vllm_neuron stacks: HF greedy token comparison."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -91,6 +131,11 @@ def main():
                              "prefill, which cannot auto-enable when "
                              "max_num_batched_tokens == max_model_len -- workers then "
                              "die during init. Set this for short-context equivalence runs.")
+    parser.add_argument("--golden-tokens", default=None,
+                        help="JSON with a pre-computed HF golden "
+                             "({'num_tokens':N,'prompts':[...],'golden':[[ids],...]}). "
+                             "Use when the reference needs a different transformers "
+                             "major than the serving stack.")
     parser.add_argument("--pass-threshold", type=float, default=0.30,
                         help="Minimum token match rate to pass (fallback path only)")
     args = parser.parse_args()
@@ -102,6 +147,14 @@ def main():
     compile_cache = os.path.join(args.compiled_model_path, "neuron", "compile_cache")
     if os.path.isdir(compile_cache):
         os.environ["NEURON_COMPILE_CACHE_URL"] = compile_cache
+
+    if args.golden_tokens:
+        with open(args.golden_tokens) as _f:
+            _g = json.load(_f)
+        if _g.get("prompts"):
+            prompts = list(_g["prompts"])
+        if _g.get("num_tokens"):
+            args.num_tokens = int(_g["num_tokens"])
 
     adapter = get_adapter(
         target_stack=args.target_stack,
@@ -152,7 +205,13 @@ def main():
         return 1
 
     # ── Validate accuracy: greedy token matching against HF FP32 ──
-    result = _run_token_matching(args, prompts, device_results)
+    if args.golden_tokens:
+        with open(args.golden_tokens) as f:
+            _golden = json.load(f)
+        print(f"\n  Using pre-computed golden: {args.golden_tokens}")
+        result = _run_token_matching_precomputed(args, prompts, device_results, _golden)
+    else:
+        result = _run_token_matching(args, prompts, device_results)
 
     passed = result["passed"]
 
