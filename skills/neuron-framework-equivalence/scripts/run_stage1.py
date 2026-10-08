@@ -80,6 +80,12 @@ def main():
     parser.add_argument("--target-stack", default=None, help="Serving stack: nxdi, vllm_neuron")
     parser.add_argument("--target-module-file", default=None, help="Path to target modeling file (for auto-detect)")
     parser.add_argument("--tp-size", type=int, default=8, help="TP size for device inference")
+    parser.add_argument("--trust-remote-code", action="store_true",
+                        help="Models with custom architecture code (HF trust_remote_code).")
+    parser.add_argument("--enable-expert-parallel", action="store_true",
+                        help="MoE models: enable expert parallelism.")
+    parser.add_argument("--ep-degree", type=int, default=None,
+                        help="MoE models: ep_degree (passed via additional_config).")
     parser.add_argument("--pass-threshold", type=float, default=0.30,
                         help="Minimum token match rate to pass (fallback path only)")
     args = parser.parse_args()
@@ -125,6 +131,10 @@ def main():
             compiled_model_path=args.compiled_model_path,
             model_class=args.model_class,
             config_class=args.config_class,
+            trust_remote_code=args.trust_remote_code or None,
+            enable_expert_parallel=args.enable_expert_parallel or None,
+            additional_config=({"ep_degree": args.ep_degree}
+                               if args.ep_degree else None),
         )
     except Exception as e:
         print(f"\n  Device inference FAILED: {e}")
