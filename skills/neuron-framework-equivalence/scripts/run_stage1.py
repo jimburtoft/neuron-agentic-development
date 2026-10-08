@@ -148,14 +148,6 @@ def main():
     if os.path.isdir(compile_cache):
         os.environ["NEURON_COMPILE_CACHE_URL"] = compile_cache
 
-    if args.golden_tokens:
-        with open(args.golden_tokens) as _f:
-            _g = json.load(_f)
-        if _g.get("prompts"):
-            prompts = list(_g["prompts"])
-        if _g.get("num_tokens"):
-            args.num_tokens = int(_g["num_tokens"])
-
     adapter = get_adapter(
         target_stack=args.target_stack,
         auto_detect_from=args.target_module_file,
@@ -174,6 +166,18 @@ def main():
         "The human genome contains approximately",
         "In quantum mechanics, the uncertainty principle",
     ]
+
+    # A pre-computed golden fixes BOTH the prompts and the token count: the device
+    # side must use exactly what the reference was run on, or the comparison is
+    # meaningless. Must come AFTER the default list above, which would clobber it.
+    if args.golden_tokens:
+        with open(args.golden_tokens) as _f:
+            _g = json.load(_f)
+        if _g.get("prompts"):
+            prompts = list(_g["prompts"])
+            print(f"  Prompts: {len(prompts)} from the golden file")
+        if _g.get("num_tokens"):
+            args.num_tokens = int(_g["num_tokens"])
 
     print("\n" + "=" * 70)
     print("  Stage 1: Smoke Test (Device Inference)")
