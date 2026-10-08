@@ -16,7 +16,19 @@ argument-hint: "[operation, PyTorch/Numpy code, or existing kernel file]"
 
 This skill guides writing and modifying NKI (Neuron Kernel Interface) kernels — from new kernel creation (PyTorch/NumPy/natural language translation) to editing existing kernels (adding shape/dtype support, refactoring tiling, implementing new features). Focus on correctness using documented APIs.
 
+## When Compilation Fails
+
+If you see a compilation error after running your kernel, do NOT iterate blindly — identify the error class FIRST:
+
+- `parameter must be a function` → kernel-signature problem (a non-function decorated with `@nki.jit`, a helper with a wrong NKI arg count, or a `list` argument — use `tuple`)
+- `failed to specialize` → a value isn't compile-time resolvable (loop bound, allocation dim, or a nested `def`)
+- `exit status 70` / `Pass pipeline failed` → almost always SBUF/PSUM out-of-memory; read the backend log, not the Python traceback
+- `failed to compile`, `BIR emission`, `MLIR verification failed`, any other RuntimeError → check dtype/shape constraints on the specific NISA op
+
+**If your workspace keeps an error → cause → recipe reference (e.g. a `nki-compiler-errors.md` steering doc), read it before your second fix attempt.** The most common agent mistake is spending 10+ turns tweaking code for an error that requires a structural change.
+
 ## Critical: NKI Language Constraints
+
 
 BEFORE writing any NKI code, read `references/nki-language-constraint.md` for the complete list of required and forbidden API patterns covering Beta 1 → Beta 2, Beta 2 → NKI 0.3.0, and NKI 0.3.0 → NKI 0.4.0 migration rules. Violating ANY rule is a compilation failure.
 
@@ -61,6 +73,22 @@ If developing on a local machine without Neuron devices:
 
 The kernel code itself is fully portable — only execution requires Neuron hardware.
 
+**The local simulator IS available and is the right first step.** `nki.simulate` runs on a
+CPU-only machine via a Python 3.12 venv (`pip install --index-url
+https://pip.repos.neuron.amazonaws.com nki`). Recommended policy:
+
+- **Development, debugging, correctness iteration → simulator.** Seconds per launch, no
+  capacity-block hours consumed.
+- **Performance, MFU, DMA %, sync % → hardware only.** Never quote simulator wall-clock as
+  kernel timing.
+- **Final correctness validation → hardware required.** Simulator green is not ship-ready.
+- **Anything published → hardware numbers only.**
+
+Two limits to plan around: the simulator implements `sendrecv` + `core_barrier` but has **no
+`all_reduce` / `all_gather` / `reduce_scatter`** backend; and it cannot reproduce SBUF
+address collisions or DMA-ordering bugs (see "When Accuracy Validation Fails" below).
+Setup details: the NKI CPU simulator page in the Neuron docs (`/neuron-nki-docs`).
+
 ## Complexity Assessment
 
 Before reading references, classify the task to avoid unnecessary overhead:
@@ -98,10 +126,30 @@ NKI operates on tiles with hardware constraints:
 | Partition dimension (P) | ≤ 128 | First dimension of SBUF tensor |
 | PSUM free dimension | ≤ 512 (gen2/3) / ≤ 4096 (gen4) | For matrix multiply results |
 | SBUF free dimension | ≤ 32767 | Second+ dimensions |
-| MatMul K dimension | ≤ 2048 | Contraction dimension |
+| `nc_matmul` stationary free (M per tile) | ≤ 128 | |
+| `nc_matmul` moving free (N per tile) | ≤ 512 | Also bounded by one PSUM bank |
+| **MatMul K (contraction)** | **≤ 128 per `nc_matmul`** | **Tile K in chunks of 128 — NOT 2048, despite what some docs suggest.** Accumulate partials in PSUM across K-tiles. |
 
 For tensors exceeding limits, use explicit tiling with `TiledRange` for remainder-safe iteration
 (see Utility Selection Guide below).
+
+**SBUF reuse when looping over N-tiles**: the stationary tile is the same for every N, so
+hoist its load outside the N-loop. A measured case without this hoist reached only MFU 15%
+(DMA 95% bottleneck); with the hoist, MFU ~40%+.
+
+### Critical NISA dtype constraints (MLIR verification failures if violated)
+
+| API | Constraint | Error if violated |
+|-----|-----------|-------------------|
+| `nisa.tensor_scalar` | `operand0` and `operand1` must be **float32** (tiles of shape `[P, 1]` or scalar literals) | `'operand0' must be float32` |
+| `nisa.tensor_tensor` | Both inputs must have **identical free dimension sizes** (no broadcasting) | `'dst' free total elements N != 'rhs' free total elements M` |
+| `nisa.tensor_tensor_scan` | `initial` must be a **float32** scalar literal or float32 tile | `operand #3 must be ... 32-bit float, but got 'i32'` |
+| `nisa.nc_n_gather` | `indices` must be **uint32** | `'indices' must be uint32` |
+| `nisa.local_gather` | `index` must be **uint16** | gather index type mismatch |
+
+- For `tensor_tensor` broadcasting: use `nisa.tensor_scalar(dst, data, op0=nl.multiply, operand0=scale)` when one operand is `[P, 1]`
+- For gather indices: allocate with `nl.ndarray(..., dtype=nl.uint32)`, not `nl.int32`
+- A `(1, N)` tensor is **not** the same as an `(N,)` tensor in NKI
 
 ### Step 3: Implement Memory Access
 
@@ -114,6 +162,16 @@ then follow `references/memory-patterns.md` and `references/transpose-and-layout
 - **Transpose operations:** Use `nisa.nc_transpose()` for P↔F transpose, `TensorView` for layout manipulation
 - **Partition broadcast:** Use `stream_shuffle_broadcast` when a bias/scale in partition 0 must reach all PEs
 - **Buffer management:** Use `SbufManager` when the kernel has 4+ SBUF allocations or shared sub-functions
+
+**Choosing HOW to move data.** DMA is the only path to/from HBM, and on v3+ it can also
+transpose or add *during* the move. When picking a mover — plain copy vs `dma_transpose`
+(transpose off PE) vs `dma_compute` (`A+B` off Vector/Scalar) vs gather/scatter, or sizing a
+transfer to saturate bandwidth — see
+the DMA sections of `/neuron-nki-docs` (and a hardware-constants steering doc, if your workspace has one).
+Key defaults: target **>= 32 KiB per transfer** (the fixed DMA cost is ~1300 ns, so tiny
+transfers are pathological); prefer `dma_transpose` over a PE transpose **only** when PE is
+the bottleneck and DMA has headroom; **never** move a transpose onto DMA in a memory-bound
+kernel; `dma_compute` is `nl.add`-only with <= 16 sources.
 
 ### Step 4: Add Compute Operations
 
@@ -480,6 +538,54 @@ else:
 - Use `-9984.0` (LARGE_NEG constant, bf16-safe) or `-1e9` instead of `-inf` for attention mask padding
 - This affects both NKI kernels and traced models using `torch.nn.functional.scaled_dot_product_attention`
 
+## When Accuracy Validation Fails
+
+If the kernel compiles and runs but the output is wrong (allclose False, ValidationException,
+non-reproducible results), **triage before attempting fixes**. Run the same case in three
+modes and read the pattern:
+
+| fp32 sim | precise sim (`NKI_PRECISE_FP=1`) | Hardware | Diagnosis |
+|---|---|---|---|
+| FAIL | FAIL | FAIL | **Logic bug** — fix in the simulator (fastest iteration) |
+| PASS | FAIL | FAIL | **Precision issue** — algorithm is sensitive to bf16 rounding |
+| PASS | PASS | FAIL | **Hardware-specific** — LNC2, SBUF collision, or DMA ordering |
+
+Then classify by correlation against the reference:
+
+| Correlation | Likely cause |
+|---|---|
+| ~0 | Wrong data — layout mismatch, wrong tensor, wrong shard |
+| ~0.5 | Partial correctness — half right, half wrong |
+| ~0.99 | Precision — bf16 vs fp32 accumulation |
+| ~1.0 but high reldiff | Scaling bug or SBUF address collision |
+
+**Two bug classes the simulator CANNOT reproduce**, so do not conclude "it passes in sim,
+therefore correct":
+- **SBUF address collisions** — the simulator uses separate Python arrays and never has
+  address collisions.
+- **Uninitialized reads** — the simulator **NaN-initializes** unwritten memory; real SBUF
+  contains garbage from previous operations. Fix with `nisa.memset(buffer, 0.0)` before a
+  partial fill.
+
+The simulator also does not model DMA ordering, so DMA-reordering bugs will not appear.
+
+**Verify your reference first.** Before comparing dumps against a manually-run torch
+reference, confirm your torch invocation reproduces the saved golden **exactly**
+(max_diff = 0). Otherwise you are debugging against a second wrong answer.
+
+**Non-determinism**: with a 14% failure rate, 10 runs all pass by chance 22% of the time
+(`0.86^10`). **Use 50+ runs.** And beware the Heisenbug: enabling a per-instruction device
+dump changes the NEFF, so if the dump suppresses the bug, it is schedule-sensitive.
+
+**Tolerances**: `rtol=0.015, atol=1e-5` for simple kernels (single matmul);
+`rtol=0.20, atol=0.015` for deep fused pipelines with many bf16 stages; cosine similarity
+for FP8 quantized kernels. Report atol/rtol **and** max-abs-diff **and** cosine similarity —
+a single metric hides failure modes.
+
+One real API issue to know: `get_program_sharding_info()` returns `n_prgs=1` when
+`program_ndim()==0` even though `nl.num_programs(0)` correctly returns 2 — so any LNC2
+sharding decision based on it silently treats both cores as one program.
+
 ## Related Skills
 
 | Skill | Use When |
@@ -488,3 +594,15 @@ else:
 | `/neuron-nki-debugging` | Debug compiler errors on device |
 | `/neuron-nki-profiling` | Profile kernel performance |
 | `/neuron-nki-profile-querying` | Query and analyze kernel profile data |
+
+## Related Steering Docs
+
+Optional workspace steering docs (not part of the upstream skill). Use them if your workspace provides them:
+
+| Doc | Contents |
+|-----|----------|
+| `steering/nki-compiler-errors.md` | Error string → cause → recipe for every common NKI compile failure |
+| `steering/neuron-hardware-constants.md` | Engine frequencies, DMA bandwidth/latency formulas, SBUF/PSUM limits, cost model |
+| `steering/tensor-engine-tiling.md` | PE row/column tiling, `max(N,L)` initiation-interval floor, instruction-fetch wall |
+| `steering/nki.md` | Programming model, measured anti-patterns, profiler traps, megakernel composition |
+

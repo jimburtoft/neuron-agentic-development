@@ -402,12 +402,22 @@ class VLLMNeuronAdapter(StackAdapter):
 
         from vllm import LLM, SamplingParams
 
-        llm = LLM(
+        llm_kwargs = dict(
             model=model_id,
             tensor_parallel_size=tp_size,
             max_model_len=kwargs.get("max_model_len", 256),
             max_num_seqs=kwargs.get("max_num_seqs", 4),
         )
+        # Pass through the knobs MoE / custom-architecture models need. Without
+        # these an expert-parallel model cannot even load (e.g. sarvam-105b:
+        # 128 experts, ep_degree must equal the TP group size), and models with
+        # remote code need trust_remote_code.
+        for k in ("trust_remote_code", "enable_expert_parallel",
+                  "additional_config", "enable_prefix_caching",
+                  "max_num_batched_tokens", "gpu_memory_utilization"):
+            if kwargs.get(k) is not None:
+                llm_kwargs[k] = kwargs[k]
+        llm = LLM(**llm_kwargs)
         sampling_params = SamplingParams(
             temperature=0.0, max_tokens=max_tokens,
             logprobs=kwargs.get("logprobs", None),
