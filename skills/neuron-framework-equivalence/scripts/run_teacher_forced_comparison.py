@@ -120,6 +120,13 @@ def main():
                         help="MoE models: ep_degree (into neuron_config).")
     parser.add_argument("--max-model-len", type=int, default=256,
                         help="Override the hardcoded 256 for long-context models.")
+    parser.add_argument("--reference-logits", default=None,
+                        help="NPZ of PRE-COMPUTED three-way reference logits "
+                             "(keys fp32_<i>/dtype_<i> + a `meta` JSON). Use when the "
+                             "model's reference code needs a different transformers "
+                             "major than the serving stack: generate_three_way_"
+                             "reference_logits() runs the model's own HF code, which "
+                             "may be incompatible with the stack's pinned transformers.")
     args = parser.parse_args()
 
     sys.path.insert(0, os.path.dirname(__file__))
@@ -193,6 +200,39 @@ def main():
 
             from vllm_neuron.accuracy.accuracy_debugger import run_prompt_analysis
             from vllm_neuron.accuracy.accuracy_debugger.prompt_plugins.logit_val import LogitValPlugin
+
+            if args.reference_logits:
+                # Inject pre-computed goldens instead of letting the plugin call
+                # generate_three_way_reference_logits(), which runs the model's own
+                # HF remote code in THIS process. Same decoupling as Stage 1's
+                # --golden-tokens, one level deeper.
+                import numpy as _np
+                import vllm_neuron.accuracy.goldens.reference_logits as _rl
+
+                _z = _np.load(args.reference_logits, allow_pickle=False)
+                _meta = json.loads(str(_z["meta"]))
+                _n = len(_meta["prompts"])
+
+                def _precomputed(*_a, **_kw):
+                    print(f"  [goldens] using pre-computed references from "
+                          f"{args.reference_logits} ({_n} prompts, "
+                          f"output_length={_meta['output_length']})")
+                    return {
+                        "input_ids": _meta["input_ids"],
+                        "fp32_logits": [torch.from_numpy(_z[f"fp32_{i}"]).float()
+                                        for i in range(_n)],
+                        "dtype_logits": [torch.from_numpy(_z[f"dtype_{i}"]).float()
+                                         for i in range(_n)],
+                    }
+
+                _rl.generate_three_way_reference_logits = _precomputed
+                # the plugin imports the symbol directly, so patch it there too
+                import vllm_neuron.accuracy.accuracy_debugger.prompt_plugins.logit_val as _lv
+                if hasattr(_lv, "generate_three_way_reference_logits"):
+                    _lv.generate_three_way_reference_logits = _precomputed
+                # keep the device side on exactly the reference prompts
+                args.prompts = list(_meta["prompts"])
+                args.num_tokens = int(_meta["output_length"])
 
             tp_size = args.tp_size
             max_model_len = args.max_model_len
