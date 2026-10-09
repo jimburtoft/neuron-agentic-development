@@ -179,6 +179,28 @@ def main():
             if os.path.isdir(compile_cache) and not os.environ.get("VLLM_CACHE_ROOT"):
                 os.environ["NEURON_COMPILE_CACHE_URL"] = compile_cache
 
+            if args.trust_remote_code or args.enable_expert_parallel:
+                # accuracy_debugger's api_utils builds `vllm_args` as a FIXED dict
+                # (api_utils.py:123) and does not forward trust_remote_code or
+                # enable_expert_parallel from server_config, so a custom-architecture
+                # or MoE model cannot be constructed. Default them on vllm.LLM
+                # in-process; harmless for models that do not need them.
+                import vllm as _vllm
+                _LLM_orig = _vllm.LLM.__init__
+                _trc = bool(args.trust_remote_code)
+                _eep = bool(args.enable_expert_parallel)
+
+                def _llm_init(self, *a, _o=_LLM_orig, **kw):
+                    if _trc:
+                        kw.setdefault("trust_remote_code", True)
+                    if _eep:
+                        kw.setdefault("enable_expert_parallel", True)
+                    return _o(self, *a, **kw)
+
+                _vllm.LLM.__init__ = _llm_init
+                print(f"  [vllm_neuron] defaulted LLM(trust_remote_code={_trc}, "
+                      f"enable_expert_parallel={_eep})")
+
             if args.trust_remote_code:
                 # accuracy_debugger (vllm_neuron/accuracy/.../utils/api_utils.py)
                 # calls AutoConfig.from_pretrained(model_checkpoint) without
