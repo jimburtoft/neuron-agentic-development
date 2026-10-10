@@ -302,6 +302,43 @@ def main():
 
             plugin_results = result.plugin_results
             logit_val = plugin_results.get("logit_val", {})
+
+            # ---- PER-POSITION breakdown -------------------------------------
+            # The aggregate thresholds say pass/fail but not WHERE divergence
+            # starts. per_prompt_results carries a dict per generated token with
+            # three_way_metrics (base/tgt linf+l2, BC). Position 0 is special:
+            # under teacher forcing it is produced by PREFILL alone, so a
+            # divergence there isolates the defect to the prefill path.
+            try:
+                _mpr = logit_val.get("result") or logit_val.get("validation_result")
+                _pp = getattr(_mpr, "per_prompt_results", None)
+                if _pp is None and isinstance(logit_val, dict):
+                    _pp = logit_val.get("per_prompt_results")
+                if _pp:
+                    print(f"\n{'=' * 70}")
+                    print("  PER-POSITION three-way metrics (ratio = tgt/base)")
+                    print(f"{'=' * 70}")
+                    for pi, entry in enumerate(_pp):
+                        toks = entry[1] if isinstance(entry, (list, tuple)) else entry
+                        if not toks:
+                            continue
+                        # may be List[List[dict]] (batches) or List[dict]
+                        flat = toks[0] if toks and isinstance(toks[0], list) else toks
+                        print(f"\n  prompt {pi}:")
+                        print(f"    {'pos':>4} {'base_linf':>11} {'tgt_linf':>11} "
+                              f"{'ratio':>7} {'bc':>7}")
+                        for ti, tr in enumerate(flat):
+                            m = tr.get("three_way_metrics") if isinstance(tr, dict) else None
+                            if not m:
+                                continue
+                            bl, tl = m.get("base_linf"), m.get("tgt_linf")
+                            ratio = (tl / bl) if (bl not in (None, 0) and tl is not None) else float("nan")
+                            print(f"    {ti:>4} {bl:>11.5f} {tl:>11.5f} "
+                                  f"{ratio:>7.2f} {m.get('bc', float('nan')):>7.4f}")
+                else:
+                    print("\n  (no per_prompt_results exposed; aggregate only)")
+            except Exception as _e:
+                print(f"\n  per-position dump failed: {type(_e).__name__}: {_e}")
             passed = all(
                 v.get("passed", False) if isinstance(v, dict) else False
                 for v in logit_val.values()
