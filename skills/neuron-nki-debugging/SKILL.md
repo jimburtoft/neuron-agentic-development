@@ -98,6 +98,24 @@ ssh -i $NKI_KEY $NKI_HOST "source $NKI_VENV/bin/activate && \
   cd $NKI_WORKDIR && NEURON_RT_VISIBLE_CORES=0 python test_kernel.py" 2>&1
 ```
 
+### Pre-flight checks (before the first remote compile)
+
+Several common failures are host or cache problems, not kernel bugs. Rule them out before you
+debug the kernel:
+
+| Check | Why |
+|-------|-----|
+| Host has swap (`swapon --show`) | Neuron DLAMIs ship with no swap. `neuronx-cc` can use tens of GB of host RAM per compile, and concurrent compiles get OOM-killed with `[F137] neuronx-cc was forcibly killed`, which looks like a compiler error. Add swap: `dd` + `mkswap --force` + `swapon`, then verify that `swapon --show` is not empty. |
+| LNC variable is `NEURON_LOGICAL_NC_CONFIG` | `NEURON_RT_LOGICAL_NEURONCORE_CONFIG` is silently ignored. The compile LNC must match the runtime LNC, or the load fails with `Mismatch detected between Runtime configuration and NEFF`. |
+| Compiler, NKI and runtime come from one SDK release | Mixed components (for example a pip-installed `nki` from another release) often show up as out-of-bound / DGE errors at runtime. Compare `pip show nki neuronx-cc` with `dpkg -l \| grep aws-neuronx`. |
+| Compile caches are fresh after a kernel edit | Framework compile caches key on the graph, not on kernel source, and the NKI trace cache does not see environment variables the kernel reads. After an edit, or for an env-switched A/B, clear the caches (`/var/tmp/neuron-compile-cache`, the framework's NEFF cache, `/var/tmp/nki-*cache*`) or set `NKI_ENABLE_TRACE_CACHE=0`. Then confirm that the NEFF hash changed. |
+| The kernel is actually in the compiled graph | Framework rewrites (for example SDPA -> an attention kernel) can fall back silently. Grep the preserved compiler artifacts for `AwsNeuronCustomNativeKernel` and decode the `backend_config` `func_name`. |
+
+Simulator caveat: `nki.simulate` does not check PSUM bank limits (one matmul/transpose destination
+tile must fit in 2 KiB per partition, otherwise `NCC_IBIR110`), partition-start alignment (multiples
+of 32), allocations with more than 128 partitions, or SBUF/PSUM capacity. A kernel that passes in the
+simulator can still fail to compile on device for these reasons.
+
 ## Platform Detection
 
 Before compilation, detect the current hardware platform:
@@ -353,6 +371,11 @@ print("Validation passed!")
 - NEFFs compiled with one SDK version are NOT compatible with another
 - Clear cache when switching SDKs: `rm -rf /var/tmp/neuron-compile-cache/`
 - Symptom: kernel loads from cache but produces wrong results or crashes at runtime
+- Kernel edit with no effect (bit-identical output and timing): the framework cache served the old NEFF. See "Pre-flight checks" above
+
+**`[F137] neuronx-cc was forcibly killed` / `Compilation error ... operation=model_default`:**
+- Host-RAM OOM-kill of the compiler, not a kernel or shape problem. Check `dmesg | grep -i killed`
+- Add swap (see "Pre-flight checks") or compile fewer graphs or ranks at once
 
 **`neuron-ls` shows 0 cores or device not found:**
 - Verify you're on actual Trainium/Inferentia hardware (not a CPU-only instance)
