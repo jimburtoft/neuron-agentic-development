@@ -244,6 +244,26 @@ See `references/compiler-artifacts.md` for:
 
 ## Error Resolution
 
+### Step 0: Look up the error in your lessons store first
+
+Many compile and runtime errors recur across projects, and the fix is usually already recorded somewhere.
+Look it up before your first fix attempt, then once more if your second attempt also fails.
+
+- If your workspace keeps a lessons store (one file per lesson: the exact error string, scope, fix and evidence)
+  with a search command, set `LESSONS_CLI` to that command and search for the **first error line verbatim**,
+  then for the bare error code:
+  ```bash
+  $LESSONS_CLI error "[NCC_IBIR110] Matmult cannot write to multiple PSUM banks for architecture Trn2"
+  $LESSONS_CLI error "NCC_IBIR110"
+  ```
+- With no store, grep your project notes and steering docs for the error code (`grep -rn "NCC_IBIR110" <docs>`),
+  then use the tables below.
+- Read the lesson's scope (SDK, NKI version, framework) before applying it. A fix recorded for another SDK
+  release is a lead to re-test, not a verdict.
+- **After you fix an error that had no lesson**, add one: the exact error line, the cause, the fix, the
+  compiler/NKI versions, and a pointer to the reproducer. A fix that stays only in a chat transcript gets
+  rediscovered by the next project.
+
 ### Error Categories
 
 | Error Pattern | Category | Reference |
