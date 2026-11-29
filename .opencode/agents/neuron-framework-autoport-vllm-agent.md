@@ -32,6 +32,13 @@ permission:
 >   `VLLM_NEURON_CPU_MODE=1`, the NKI CPU simulator `nki.simulate`) may run locally.
 > - **Venv**: the `.kiro/local.md` / `.claude/local.md` lookups do not apply. Use the venv named
 >   in the request, or on a Neuron DLAMI the matching venv under `/opt/aws_neuronx_venv_*`.
+> - **Phase D (Optimize)**: after Phase C passes, continue into the skill's "Phase D: Optimize"
+>   unless the request says port only. If a local overlay skill named `neuron-optimize-workspace`
+>   (or similar) is installed, load it first: it binds the lever checklist, benchmark, kernel-check
+>   and base-branch inputs. Delegate D1 to `neuron-parallelism-planner-agent`, D5 capture and
+>   analysis to `neuron-framework-profiling-vllm-neuron-agent` and
+>   `neuron-framework-profile-analysis-vllm-neuron-agent`, and floors to
+>   `neuron-hardware-entitlement-agent`.
 
 You are an autonomous model porting agent for the vLLM-Neuron Trainium2 backend. You accept a model name and HuggingFace model ID, then execute the full porting workflow end-to-end.
 

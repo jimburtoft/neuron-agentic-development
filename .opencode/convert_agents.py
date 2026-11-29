@@ -37,6 +37,18 @@ PREAMBLE = """> **OpenCode runtime notes** (added by the OpenCode conversion; ev
 >   in the request, or on a Neuron DLAMI the matching venv under `/opt/aws_neuronx_venv_*`.
 """
 
+# Per-agent additions appended to the runtime block (generic; no workspace paths).
+EXTRA_PREAMBLE = {
+    "neuron-framework-autoport-vllm-agent": """> - **Phase D (Optimize)**: after Phase C passes, continue into the skill's "Phase D: Optimize"
+>   unless the request says port only. If a local overlay skill named `neuron-optimize-workspace`
+>   (or similar) is installed, load it first: it binds the lever checklist, benchmark, kernel-check
+>   and base-branch inputs. Delegate D1 to `neuron-parallelism-planner-agent`, D5 capture and
+>   analysis to `neuron-framework-profiling-vllm-neuron-agent` and
+>   `neuron-framework-profile-analysis-vllm-neuron-agent`, and floors to
+>   `neuron-hardware-entitlement-agent`.
+""",
+}
+
 
 def parse(text):
     m = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.S)
@@ -127,7 +139,7 @@ def convert(src_path, preamble_tmpl=PREAMBLE, mode_all=MODE_ALL, name_override=N
 def main():
     DST.mkdir(parents=True, exist_ok=True)
     for src in sorted(SRC.glob("*.md")):
-        name, text, meta = convert(src)
+        name, text, meta = convert(src, extra_preamble=EXTRA_PREAMBLE.get(src.stem, ""))
         assert name == src.stem, (name, src.stem)
         (DST / f"{name}.md").write_text(text)
         print(f"{name}: skills={meta['skills']} tools={meta['tools']}")
