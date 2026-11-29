@@ -18,16 +18,25 @@ OpenCode automatically discovers skills and agents from the `.opencode/` directo
 - **Skills**: `.opencode/skills/` (symlinks to `skills/`)
 - **Agents**: `.opencode/agents/` (OpenCode-native format)
 
-Simply run `opencode` from the repo root -- all 5 skills and 4 agents will be available.
+Simply run `opencode` from the repo root -- the 5 NKI skills (via `.opencode/skills/`) and all 11 agents will be available.
 
-**Alternative: Global installation** (available in all projects):
+**Recommended: Global installation** (available from any directory). Symlinks keep the install in sync with `git pull`:
 ```bash
-# Copy skills to global config
-cp -r skills/neuron-nki-* ~/.config/opencode/skills/
-
-# Copy agents to global config
-cp -r .opencode/agents/* ~/.config/opencode/agents/
+mkdir -p ~/.config/opencode/skills ~/.config/opencode/agents
+for d in skills/*/; do ln -s "$PWD/$d" ~/.config/opencode/skills/; done
+for f in .opencode/agents/*.md; do ln -s "$PWD/$f" ~/.config/opencode/agents/; done
+opencode agent list   # the 11 neuron-* agents should be listed
 ```
+
+The OpenCode agents are generated from `agents/*.md` (the Claude Code / Kiro format) by
+`.opencode/convert_agents.py`. Re-run it after pulling upstream changes:
+```bash
+python3 .opencode/convert_agents.py
+```
+The converter maps the `tools` list to OpenCode `permission`, sets `mode` (`all` for the four
+entry-point agents, `subagent` otherwise), rewrites `/skill-name` references to skill-tool loads,
+and prepends a short runtime block (skill loading, `task` delegation, and running on a remote
+Neuron instance over SSH when the local host has no Neuron devices).
 
 ### Claude Code / Kiro
 
@@ -94,6 +103,8 @@ In OpenCode, the agents are organized as:
 - **`neuron-nki-writer-agent`** — Subagent (@ mentionable). Specialized for kernel authoring.
 - **`neuron-nki-debugger-agent`** — Subagent (@ mentionable). Specialized for error debugging.
 - **`neuron-nki-profile-analysis-agent`** — Subagent (@ mentionable). Specialized for profiling.
+- **`neuron-framework-autoport-vllm-agent`**, **`neuron-framework-autoport-agent`**, **`neuron-framework-equivalence-agent`** — Primary or subagent (`mode: all`). Model porting and equivalence entry points.
+- **`neuron-parallelism-planner-agent`**, **`neuron-hardware-entitlement-agent`**, **`neuron-framework-profiling-vllm-neuron-agent`**, **`neuron-framework-profile-analysis-vllm-neuron-agent`** — Subagents, called through the `task` tool (`subagent_type: <name>`).
 
 ## Skills
 
@@ -116,11 +127,11 @@ In OpenCode, the agents are organized as:
 ```
 neuron-agentic-development/
 ├── .opencode/                    # OpenCode-specific configuration
-│   ├── agents/                   # OpenCode-format agent definitions
+│   ├── convert_agents.py         # Regenerates .opencode/agents/ from agents/*.md
+│   ├── agents/                   # OpenCode-format agent definitions (11, generated)
 │   │   ├── neuron-nki-agent.md
-│   │   ├── neuron-nki-writer-agent.md
-│   │   ├── neuron-nki-debugger-agent.md
-│   │   └── neuron-nki-profile-analysis-agent.md
+│   │   ├── neuron-framework-autoport-vllm-agent.md
+│   │   └── ...
 │   └── skills/                   # Symlinks to skills/ for OpenCode discovery
 │       ├── neuron-nki-writing -> ../../skills/neuron-nki-writing
 │       ├── neuron-nki-debugging -> ../../skills/neuron-nki-debugging
