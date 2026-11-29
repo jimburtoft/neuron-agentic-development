@@ -738,6 +738,35 @@ A truncated checkpoint is built by symlinking a subset of safetensors shards and
 
 ---
 
+## Local CPU iteration (no Trainium required)
+
+vllm-neuron has a **CPU mode that runs the whole serving stack on CPU with no Neuron hardware**. Use it to iterate on a port on a development host before you use a trn2 instance. Public doc: <https://awsdocs-neuron.readthedocs-hosted.com/en/latest/vllm-neuron/docs/model-dev/nki_cpu_simulator.html>.
+
+There are two separate switches. Do not confuse them:
+
+| Env var | Default | What it does |
+|---|---|---|
+| `VLLM_NEURON_CPU_MODE=1` | `0` (off) | Runs vllm-neuron entirely on CPU. **NKI kernels use their PyTorch fallback paths** (plain torch on CPU). It is fast and exercises model wiring, weight loading, registration, `forward()` shapes and the serving plumbing without hardware. |
+| `NKI_SIMULATOR=1` | unset (off) | *Layered on top of CPU mode.* Routes NKI kernels through the NKI NumPy simulator via the HOP dispatch chain (eager and `torch.compile`/dynamo both work). **Slow**: use it only for single functions/layers at small shapes or tiny configs (<10M params). Set it explicitly; CPU mode does NOT enable it. `NKI_PRECISE_FP=1` is set automatically when it is on (set `=0` to use fp32 approximations and isolate downcast accuracy loss). |
+
+`VLLM_NEURON_CPU_COMPILE=1` (Step 7.6) is a third, different mode: it compiles on CPU but cannot run inference. It is mutually exclusive with `VLLM_NEURON_CPU_MODE`.
+
+```bash
+# Exercise the port on CPU with torch fallback kernels (fast; use this for most development):
+VLLM_NEURON_CPU_MODE=1 python examples/vllm_neuron/models/MODEL_NAME/run.py
+
+# Validate an NKI kernel's correctness through the simulator (slow; small shapes only):
+VLLM_NEURON_CPU_MODE=1 NKI_SIMULATOR=1 pytest test/vllm_neuron/functional/ -v --timeout=60
+```
+
+**Scope and limits (per the AWS docs):**
+- It is a **development / unit-test / CI tool, not a production backend.** CPU float arithmetic differs from NeuronCore arithmetic (use tolerant comparisons), performance is not representative of hardware, and some kernels/ops are unsupported (they raise at simulation time; `nki.collectives` is not implemented).
+- **Always use a `--timeout`** when running tests with the simulator. It is slow enough to hang CI otherwise.
+- A CPU-mode pass is not ship-ready. Final correctness and ALL performance numbers still require a real trn2 run (Phase C below).
+- `dry-run` (no dependencies installed) cannot use this, because it needs the vllm-neuron package to import. On any host where vllm-neuron imports, including one with no Neuron devices, `VLLM_NEURON_CPU_MODE=1` smoke-tests a port before you spend instance hours.
+
+---
+
 ## Phase C: Validation
 
 ### Step 8: Smoke Test
