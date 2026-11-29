@@ -16,6 +16,28 @@ argument-hint: "[operation, PyTorch/Numpy code, or existing kernel file]"
 
 This skill guides writing and modifying NKI (Neuron Kernel Interface) kernels — from new kernel creation (PyTorch/NumPy/natural language translation) to editing existing kernels (adding shape/dtype support, refactoring tiling, implementing new features). Focus on correctness using documented APIs.
 
+## Before Writing: Check for an Existing Kernel
+
+**Do not start a new kernel until you have looked for an existing one.** Hand-written copies of the same kernel
+(attention, RMSNorm, RoPE, GELU, residual + LayerNorm, ...) multiply quickly, lose their provenance, and some copies
+end up wrong. Check, in order:
+
+1. **Your workspace's kernel index**, if it has one (e.g. a `kernel-index.md` steering doc). It should name the
+   champion per kernel family, its parity and timing evidence, and the known-wrong copies.
+2. **The NKI Library** (`nkilib`) shipped with your SDK: `nkilib.core.*` and `nkilib.experimental.*`
+   (attention, QKV with fused norm / RoPE, MLP, MoE, RMSNorm variants, GDN, ...). Pin to the SDK's tag.
+3. **The stock compiler path.** For many element-wise ops and for small attention, the compiled PyTorch op is as fast
+   as a hand kernel, and a custom-op boundary can cost more than the kernel saves. Benchmark it first.
+
+If you copy or adapt a kernel, **start the file with a provenance line**:
+
+```python
+# source: <path | hf-repo | nkilib symbol>@<git sha | tag | sha256:...>; modified: <functional changes, or "none">
+```
+
+Use one `# source:` line per source. A new kernel says `# source: new (<project/task>, <date>)` and names any recipe it
+borrows. If your workspace has a kernel index, add the new kernel to its family entry.
+
 ## When Compilation Fails
 
 If you see a compilation error after running your kernel, do NOT iterate blindly — identify the error class FIRST:
@@ -668,6 +690,7 @@ Optional workspace steering docs (not part of the upstream skill). Use them if y
 
 | Doc | Contents |
 |-----|----------|
+| `steering/kernel-index.md` | Champion kernel per family, with evidence, known-wrong copies and lineage -- check before writing a kernel |
 | `steering/nki-compiler-errors.md` | Error string → cause → recipe for every common NKI compile failure |
 | `steering/neuron-hardware-constants.md` | Engine frequencies, DMA bandwidth/latency formulas, SBUF/PSUM limits, cost model |
 | `steering/tensor-engine-tiling.md` | PE row/column tiling, `max(N,L)` initiation-interval floor, instruction-fetch wall |
