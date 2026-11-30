@@ -91,6 +91,7 @@ Extract and record:
 - `architectures` field (exact string for registry, e.g., `"YiForCausalLM"`)
 - `hidden_size`, `intermediate_size`, `num_hidden_layers`
 - `num_attention_heads`, `num_key_value_heads`, `head_dim` (compute if missing: hidden_size / num_attention_heads)
+  - **If `config.json` has no `head_dim`** (Qwen2/Qwen2.5 and others), check that the reference model's config class derives it. A dataclass default (e.g. `head_dim: int = 64`) wins over the derivation, every per-rank shape stays consistent, nothing errors, and the model emits garbage. Set it explicitly in the factory, and assert `num_attention_heads * head_dim == q_proj.weight.shape[0]` at load.
 - `vocab_size`, `max_position_embeddings`
 - `rms_norm_eps` or `layer_norm_epsilon`
 - `rope_theta`, `rope_scaling` (NOTE: some models use `rope_parameters` instead — check both)
@@ -186,16 +187,24 @@ Per-core memory budget = `0.90 × 24 GiB ≈ 21.6 GiB` (rest is runtime/fragment
 Let `d = dtype_bytes` (bf16 → 2). TP degrees map onto logical cores, so TP=32 is half a
 node and TP=64 is one full node — NOT '2 nodes'. Confirm the on-node count with `neuron-ls`.
 
-**1. TP feasibility — all 5 must hold; TP ceiling = `num_attention_heads`** (TP shards the
+**1. TP feasibility — all 4 must hold; TP ceiling = `num_attention_heads`** (TP shards the
 query projection; going past it splits a head's `head_dim`):
 1. `num_attention_heads % TP == 0`
-2. `(num_attention_heads / TP)` is **even** (NKI decode-megakernel constraint)
-3. `num_key_value_heads % TP == 0` **OR** `TP % num_key_value_heads == 0` (GQA replication)
-4. `intermediate_size % TP == 0`
-5. `vocab_size % TP == 0` (or pad)
+2. `num_key_value_heads % TP == 0` **OR** `TP % num_key_value_heads == 0` (GQA replication)
+3. `intermediate_size % TP == 0`
+4. `vocab_size % TP == 0` (or pad)
 
-Models with heterogeneous per-layer head counts must satisfy all 5 for *every* layer type
-(e.g. Laguna: 48 heads on full-attn, 72 on sliding — TP=4 works, 12 & 18 heads/rank both even; TP=8 fails, 72/8=9 is odd; TP=16 fails, 48/16=3 is odd). Cap TP at the ceiling and absorb the rest into EP/DP.
+**Heads per rank do NOT have to be even** on the llama3 path (SDK 2.33, vllm-neuron
+0.29.0.1.2.0): Qwen2.5-7B-Instruct (28 heads, 4 KV heads) at TP=4 runs 7 Q heads per rank,
+compiles, uses `attention_block_tkg` for decode, and scores GSM8K within 1 pp of the HF
+reference. Older versions of this skill listed "heads per rank must be even" as a decode
+megakernel rule; do not reject a TP degree for that reason. A model-specific decode kernel
+can still have its own head-count limit: if the reference model's attention code asserts or
+pads on heads per rank, follow that code, and confirm with a one-layer compile at the target TP.
+
+Models with heterogeneous per-layer head counts must satisfy all 4 for *every* layer type
+(e.g. 48 heads on full-attention layers and 72 on sliding layers: TP=4, 8 and 16 divide both;
+TP=32 fails, 72 % 32 != 0). Cap TP at the ceiling and absorb the rest into EP/DP.
 
 **2. KV replication (the non-obvious one).** Per-device KV divides by
 `min(TP, n_kv_heads)`, **NOT** by `TP`. Once `TP > n_kv_heads` extra ranks hold *redundant*
@@ -268,8 +277,8 @@ hd256 / win1024; 10 global: 4 kv / hd512), vocab 262144, tied embeddings.
   region; 3 cores just hold weights).
 - ITL ≈ `(7.7e9 + 2.18e9)/716e9·1000 ≈ 13.8 ms`. TTFT (bs=1) ≈ `2·30.7e9·8192/(8·79e12)·1000
   ≈ 800 ms`; at TP=16 → ~400 ms. TP=16 is the interactivity pick — TP=32 would hit the 32-query-head
-  ceiling but leaves 1 head/rank, which rule 2 rejects. Its global-layer KV already
-  replicates 4× (`min(16,4)`) — pair with CP at long context.
+  ceiling and leave 1 head/rank, with global-layer KV replicated 8× (`TP / min(TP, 4)`), so it adds
+  KV reads, not bandwidth; TP=16's global KV already replicates 4× (`min(16,4)`) — pair with CP at long context.
 
 **What this deliberately DROPS vs the full planner** (so treat it as a first cut only): the
 config×bucket **sweep + objective-based select**, the topology-aware **comm/collective model**
@@ -293,7 +302,7 @@ This reveals which layers have biases, the exact key naming convention, and weig
 
 **1g. Evaluate Expert Parallelism (EP) need (MoE models only):**
 
-If the model is MoE and no single TP size satisfies all 5 rules above while also fitting in memory, the model needs **Expert Parallelism (EP)**. EP uses a two-level parallelism: TP_sub for attention/dense layers, EP for distributing experts across groups.
+If the model is MoE and no single TP size satisfies all 4 rules above while also fitting in memory, the model needs **Expert Parallelism (EP)**. EP uses a two-level parallelism: TP_sub for attention/dense layers, EP for distributing experts across groups.
 
 Determine EP need:
 - Compute `model_bytes = num_params * 2` (bf16)
