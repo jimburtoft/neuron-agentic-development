@@ -256,8 +256,14 @@ Look it up before your first fix attempt, then once more if your second attempt 
   $LESSONS_CLI error "[NCC_IBIR110] Matmult cannot write to multiple PSUM banks for architecture Trn2"
   $LESSONS_CLI error "NCC_IBIR110"
   ```
+- If the store's CLI can also search task or project notes by error signature (for example
+  `$LESSONS_CLI search --sig "<first error line>"`), run that too. Another project may already have
+  root-caused the same error in its own notes before anyone wrote a lesson.
 - With no store, grep your project notes and steering docs for the error code (`grep -rn "NCC_IBIR110" <docs>`),
   then use the tables below.
+- **Record the lookup before you start investigating.** Put a checkbox in the task or investigation notes, such as
+  `- [x] signature search: <lessons / notes found>` or `- [x] signature search: no match for "<error>"`, so a
+  reviewer can see that the prior work was checked.
 - Read the lesson's scope (SDK, NKI version, framework) before applying it. A fix recorded for another SDK
   release is a lead to re-test, not a verdict.
 - **After you fix an error that had no lesson**, add one: the exact error line, the cause, the fix, the
