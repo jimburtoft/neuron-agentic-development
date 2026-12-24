@@ -1166,6 +1166,8 @@ If your environment provides a local overlay skill or notes that bind these inpu
 
 Every number in Phase D comes from real Neuron hardware. CPU mode (`VLLM_NEURON_CPU_MODE=1`) and the NKI simulator are for debugging only: their timings are not representative of hardware.
 
+**Phase D vs `neuron-framework-optimization`.** Phase D is the bounded, port-time tuning pass: known levers, sweeps and the concurrency plateau on a model you just ported, ending at a profiled residual gap. When the request carries an explicit latency and/or throughput SLA, or the D5 gate says new kernel work is justified, finish Phase D and hand its `results/optimize.md` (configuration, plateau table, residual-gap table) to the `neuron-framework-optimization` skill / `neuron-framework-optimization-agent` as the starting baseline. That workflow owns Gate A target reconciliation, the staged campaign and the kernel loop; do not grow Phase D into it.
+
 ### Step D0: Start from the best base, pin the environment
 
 1. **Branch from the most-optimized plugin tree you have**, not from the release tag or a sibling port, if one exists. Model-agnostic fixes (packed prefill, real-peak admission, GQA decode with more than one KV head per rank, segmented-prefill KV writes, sampler limits) live in plugin code that a port cannot easily add later. Record the branch and SHA.
