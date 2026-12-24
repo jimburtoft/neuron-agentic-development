@@ -19,7 +19,15 @@ COLOR = {"blue": "info", "green": "success", "orange": "warning", "magenta": "ac
 
 # Agents that can also be the top-level (primary) agent; the rest are subagent-only.
 MODE_ALL = {"neuron-nki-agent", "neuron-framework-autoport-vllm-agent",
-            "neuron-framework-autoport-agent", "neuron-framework-equivalence-agent"}
+            "neuron-framework-autoport-agent", "neuron-framework-equivalence-agent",
+            "neuron-framework-optimization-agent"}
+
+# Upstream agents use Claude Code tool names or kiro-cli tool names. Map both to the
+# capability they grant.
+TOOL_EDIT = {"Write", "Edit", "fs_write"}
+TOOL_BASH = {"Bash", "execute_bash"}
+TOOL_TASK = {"Task", "Agent", "subagent", "agent_crew", "use_subagent"}
+TOOL_TODO = {"TodoWrite", "todo_list"}
 
 PREAMBLE = """> **OpenCode runtime notes** (added by the OpenCode conversion; everything below this
 > block is the upstream prompt):
@@ -46,6 +54,23 @@ EXTRA_PREAMBLE = {
 >   analysis to `neuron-framework-profiling-vllm-neuron-agent` and
 >   `neuron-framework-profile-analysis-vllm-neuron-agent`, and floors to
 >   `neuron-hardware-entitlement-agent`.
+> - **Explicit SLA**: if the request gives a latency and/or throughput target, finish Phase D and
+>   then hand the tuned config to `neuron-framework-optimization-agent` (run it as the top-level
+>   agent) rather than extending Phase D into kernel work.
+""",
+    "neuron-framework-optimization-agent": """> - **kiro-cli names**: where the upstream text says the `subagent` tool (or `agent_crew`,
+>   `use_subagent`), use the `task` tool. `fs_read`/`fs_write`/`execute_bash`/`todo_list` are
+>   read/edit/bash/todowrite. Launching with `kiro-cli chat --agent ...` means
+>   `opencode --agent neuron-framework-optimization-agent`. Run this agent top-level: a `task`
+>   subagent cannot delegate further.
+> - **Overlay**: if a local overlay skill named `neuron-optimize-workspace` (or similar) is
+>   installed, load it before Gate A. It binds the lever checklist, benchmark, remote-hardware and
+>   evidence-ledger conventions of the host workspace.
+> - **Port first**: this agent optimizes a model that already serves correctly. If the model has
+>   no validated port yet, run `neuron-framework-autoport-vllm-agent` (Phases A-D) first and use
+>   its `results/optimize.md` as the baseline.
+> - **Core count**: use the logical core count `neuron-ls` reports on the target instance (for
+>   example 4 at LNC=2 on trn2.3xlarge), not the 64 of the upstream examples.
 """,
 }
 
@@ -104,11 +129,11 @@ def permission_block(tools):
     t = set(tools)
     perm = {
         "read": "allow", "grep": "allow", "glob": "allow",
-        "edit": "allow" if ({"Write", "Edit"} & t) else "deny",
-        "bash": "allow" if "Bash" in t else "deny",
-        "task": "allow" if ({"Task", "Agent"} & t) else "deny",
+        "edit": "allow" if (TOOL_EDIT & t) else "deny",
+        "bash": "allow" if (TOOL_BASH & t) else "deny",
+        "task": "allow" if (TOOL_TASK & t) else "deny",
         "skill": "allow",
-        "todowrite": "allow" if "TodoWrite" in t else "deny",
+        "todowrite": "allow" if (TOOL_TODO & t) else "deny",
     }
     return "permission:\n" + "".join(f"  {k}: {v}\n" for k, v in perm.items())
 
